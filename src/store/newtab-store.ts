@@ -160,11 +160,17 @@ function nextOrder<T extends { order: number }>(items: T[]): number {
   return items.reduce((max, i) => Math.max(max, i.order), -1) + 1;
 }
 
+// Initial seed shown on the very first run (before any data exists).
+// When persisted data exists, persist's merge fully replaces these — an
+// intentionally EMPTY persisted list therefore stays empty.
+const initialCategories = seedCategories();
+const initialShortcuts = seedShortcuts(initialCategories);
+
 export const useNewTabStore = create<NewTabState>()(
   persist(
     (set, get) => ({
-      categories: seedCategories(),
-      shortcuts: [],
+      categories: initialCategories,
+      shortcuts: initialShortcuts,
       settings: DEFAULT_SETTINGS,
       view: "dashboard",
       sidebarCollapsed: false,
@@ -377,10 +383,12 @@ export const useNewTabStore = create<NewTabState>()(
       storage: createJSONStorage(() => chromeStorageAdapter),
       version: 2,
       // Migrate legacy persisted state.
-      // v0 (old adapter) was stored double-encoded: the raw value on disk
-      // was JSON.stringify(jsonString). createJSONStorage parses once, so
-      // `persistedState` arrives as a *string* that needs one more parse.
-      // v2 (new adapter) is stored clean, so persistedState is already an object.
+      // v0 (old adapter) stored the value double-encoded: the raw value on
+      // disk was JSON.stringify(jsonString). The storage layer now unwraps
+      // that at read time, so the state normally arrives as an object; the
+      // string handling is kept as a belt-and-braces fallback. Note: never
+      // re-seed from here — an empty persisted list is a legitimate state
+      // (the user deleted their shortcuts), not a first run.
       migrate: (persistedState: unknown, version: number) => {
         if (version < 2 && typeof persistedState === "string") {
           try {
@@ -392,7 +400,23 @@ export const useNewTabStore = create<NewTabState>()(
             return {} as Partial<NewTabState>;
           }
         }
-        return persistedState as Partial<NewTabState>;
+        if (
+          persistedState &&
+          typeof persistedState === "object" &&
+          "state" in persistedState
+        ) {
+          persistedState = (persistedState as { state?: unknown }).state;
+        }
+        if (persistedState && typeof persistedState === "object") {
+          const s = persistedState as Partial<NewTabState>;
+          // Older builds persisted fewer settings keys; fill any gaps so
+          // newly added settings get their defaults instead of undefined.
+          return {
+            ...s,
+            settings: { ...DEFAULT_SETTINGS, ...(s.settings ?? {}) },
+          };
+        }
+        return {} as Partial<NewTabState>;
       },
       // Persist only data, not transient UI state
       partialize: (s) => ({
@@ -400,12 +424,6 @@ export const useNewTabStore = create<NewTabState>()(
         shortcuts: s.shortcuts,
         settings: s.settings,
       }),
-      // Seed shortcuts only when no persisted data exists
-      onRehydrateStorage: () => (state) => {
-        if (state && state.shortcuts.length === 0) {
-          state.shortcuts = seedShortcuts(state.categories);
-        }
-      },
     }
   )
 );
